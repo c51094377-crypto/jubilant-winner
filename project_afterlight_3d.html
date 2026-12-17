@@ -1,0 +1,2192 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PROJECT: AFTERLIGHT — 3D廃施設探索シミュレーター</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap');
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #090c0b;
+      color: #e5e7eb;
+      font-family: 'Noto Sans JP', 'Inter', sans-serif;
+      user-select: none;
+    }
+    #game-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    /* カメラ/暗視フィルター効果 */
+    .filter-nv {
+      filter: contrast(1.25) brightness(1.15) hue-rotate(78deg) saturate(1.8);
+    }
+    .filter-cctv {
+      filter: grayscale(0.85) contrast(1.35) brightness(0.95);
+    }
+    .scanlines {
+      background: linear-gradient(
+        rgba(18, 16, 16, 0) 50%,
+        rgba(0, 0, 0, 0.28) 50%
+      ), linear-gradient(
+        90deg,
+        rgba(255, 0, 0, 0.02),
+        rgba(0, 255, 0, 0.01),
+        rgba(0, 0, 255, 0.02)
+      );
+      background-size: 100% 3px, 6px 100%;
+    }
+    /* カスタムスクロールバー */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.6); }
+    ::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.6); border-radius: 9999px; }
+  </style>
+</head>
+<body>
+  <!-- 3D描画キャンバス -->
+  <canvas id="game-canvas"></canvas>
+
+  <!-- カメラ/暗視オーバーレイ -->
+  <div id="camera-overlay" class="pointer-events-none fixed inset-0 hidden z-10">
+    <div class="w-full h-full scanlines opacity-75"></div>
+    <div class="absolute top-4 left-4 flex items-center gap-2 bg-black/60 border border-emerald-400/40 px-3 py-1.5 rounded-lg text-xs font-mono text-emerald-300">
+      <span class="w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
+      <span id="cam-mode-label">REC // NIGHT-VISION MODE</span>
+    </div>
+    <div class="absolute bottom-4 right-4 bg-black/60 border border-white/15 px-3 py-1.5 rounded-lg text-xs font-mono text-gray-300">
+      [C] フィルター切替 / 解除
+    </div>
+  </div>
+
+  <!-- レティクル（中央照準） -->
+  <div id="reticle" class="pointer-events-none fixed inset-0 flex items-center justify-center z-20">
+    <div class="w-1.5 h-1.5 rounded-full bg-white/80 shadow-[0_0_6px_rgba(255,255,255,0.9)]"></div>
+  </div>
+
+  <!-- 上部HUD：区域・時刻・天候・心霊通知 -->
+  <div id="top-hud" class="pointer-events-none fixed top-3 left-3 right-3 flex flex-wrap items-start justify-between gap-2 z-20">
+    <div class="bg-slate-950/75 backdrop-blur-md border border-slate-700/60 rounded-xl px-3.5 py-2 shadow-lg">
+      <div class="flex items-center gap-2">
+        <span id="zone-badge" class="text-[11px] font-bold tracking-wider uppercase px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+          地上区域
+        </span>
+        <span id="zone-name" class="text-sm font-bold text-slate-100">管理棟・中央広場</span>
+      </div>
+      <div id="env-status" class="text-xs text-slate-400 mt-1 flex items-center gap-3">
+        <span id="hud-time">16:30</span>
+        <span id="hud-weather">曇り</span>
+        <span id="hud-mode">一人称探索</span>
+      </div>
+    </div>
+
+    <!-- 心霊現象・システム通知トースト -->
+    <div id="event-toast" class="opacity-0 transition-opacity duration-500 max-w-md bg-red-950/80 backdrop-blur-md border border-red-500/50 text-red-100 px-4 py-2.5 rounded-xl shadow-xl text-xs sm:text-sm">
+      <div class="font-bold text-red-300 flex items-center gap-1.5">
+        <span>⚠</span>
+        <span id="event-toast-title">異常検知</span>
+      </div>
+      <p id="event-toast-desc" class="text-red-100/90 mt-0.5"></p>
+    </div>
+
+    <!-- 右上クイックステータス -->
+    <div class="bg-slate-950/75 backdrop-blur-md border border-slate-700/60 rounded-xl px-3.5 py-2 text-xs text-slate-300 shadow-lg hidden sm:block">
+      <div class="flex items-center justify-between gap-4">
+        <span class="text-slate-400">懐中電灯 [F]</span>
+        <span id="hud-flashlight" class="font-mono font-bold text-amber-300">ON</span>
+      </div>
+      <div class="flex items-center justify-between gap-4 mt-1">
+        <span class="text-slate-400">カメラ [C]</span>
+        <span id="hud-camera" class="font-mono font-bold text-slate-400">OFF</span>
+      </div>
+      <div class="flex items-center justify-between gap-4 mt-1">
+        <span class="text-slate-400">積載バナナ</span>
+        <span id="hud-bananas" class="font-mono font-bold text-yellow-300">3 本</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- インタラクトプロンプト -->
+  <div id="interact-prompt" class="pointer-events-none fixed bottom-24 left-1/2 -translate-x-1/2 z-20 hidden">
+    <div class="bg-slate-950/85 backdrop-blur-md border border-amber-400/50 text-amber-100 px-4 py-2 rounded-xl shadow-lg text-xs sm:text-sm flex items-center gap-2">
+      <span class="px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-bold text-xs">E</span>
+      <span id="interact-text">調べる</span>
+    </div>
+  </div>
+
+  <!-- 下部操作ガイド -->
+  <div id="bottom-controls" class="pointer-events-none fixed bottom-3 left-1/2 -translate-x-1/2 z-20 max-w-full px-2">
+    <div class="bg-slate-950/70 backdrop-blur-md border border-slate-800/80 rounded-xl px-3 py-1.5 text-[11px] text-slate-300 flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+      <span><b class="text-white">WASD</b> 移動/運転</span>
+      <span><b class="text-white">Shift</b> 走る/ブースト</span>
+      <span><b class="text-white">Ctrl</b> しゃがむ</span>
+      <span><b class="text-white">E</b> 調べる/乗降</span>
+      <span><b class="text-white">F</b> ライト</span>
+      <span><b class="text-white">C</b> カメラ</span>
+      <span><b class="text-white">M</b> マップ</span>
+      <span><b class="text-white">Esc</b> メニュー</span>
+    </div>
+  </div>
+
+  <!-- クリックして視点ロックを促すスタート/復帰バナー -->
+  <div id="pointer-lock-overlay" class="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4">
+    <div class="max-w-lg w-full bg-slate-900/95 border border-slate-700 rounded-2xl p-6 shadow-2xl text-center">
+      <div class="inline-block text-[11px] font-mono tracking-widest uppercase px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 mb-2">
+        1970s–2000s ABANDONED MOUNTAIN FACILITY SANDBOX
+      </div>
+      <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-white">PROJECT: AFTERLIGHT</h1>
+      <p class="text-xs sm:text-sm text-slate-300 mt-2 leading-relaxed">
+        日本の山間部に眠る旧軍事施設跡と、その地下に隠された極秘研究区画 <span class="text-red-400 font-semibold">SITE-09</span>、そして車両テストコースを自由に探索する3Dサンドボックス・シミュレーター。
+      </p>
+      <div class="grid grid-cols-2 gap-2 text-left text-xs text-slate-300 bg-slate-950/70 border border-slate-800 rounded-xl p-3 mt-4">
+        <div>• <b>管理棟・宿舎・倉庫・整備工場</b></div>
+        <div>• <b>地下 SITE-09</b>（高頻度心霊現象）</div>
+        <div>• <b>4WDバギー</b>（3Dパーツ換装・保存）</div>
+        <div>• <b>耐久テスト＆バナナ生存確認</b></div>
+      </div>
+      <button id="btn-start-explore" class="mt-5 w-full py-3 px-5 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-slate-950 font-bold text-sm shadow-lg shadow-emerald-500/20 transition cursor-pointer">
+        探索を開始する（クリックして視点ロック）
+      </button>
+    </div>
+  </div>
+
+  <!-- マップオーバーレイ [M] -->
+  <div id="map-modal" class="fixed inset-0 z-40 hidden items-center justify-center bg-slate-950/80 backdrop-blur-md p-4">
+    <div class="max-w-2xl w-full bg-slate-900 border border-slate-700 rounded-2xl p-5 shadow-2xl">
+      <div class="flex items-center justify-between mb-3">
+        <div>
+          <h2 class="text-lg font-bold text-white">施設タクティカルマップ（500haスケール概念図）</h2>
+          <p class="text-xs text-slate-400">緑：プレイヤー / 黄：4WDバギー / 赤：SITE-09 地下降下口 / 青：車両テストコース</p>
+        </div>
+        <button id="btn-close-map" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer">閉じる [M]</button>
+      </div>
+      <div class="relative w-full aspect-square max-h-[60vh] mx-auto bg-slate-950 border border-slate-800 rounded-xl overflow-hidden">
+        <canvas id="map-canvas" class="w-full h-full"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- 耐久試験レポートモーダル -->
+  <div id="test-report-modal" class="fixed inset-0 z-40 hidden items-center justify-center bg-slate-950/80 backdrop-blur-md p-4">
+    <div class="max-w-lg w-full bg-slate-900 border border-amber-500/40 rounded-2xl p-5 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div>
+          <div class="text-[11px] font-mono text-amber-400">VEHICLE DURABILITY & BANANA LAB</div>
+          <h2 class="text-lg font-bold text-white">4WDバギー 耐久試験報告書</h2>
+        </div>
+        <button id="btn-close-report" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer">閉じる</button>
+      </div>
+      <div id="test-report-content" class="mt-4 space-y-2.5 text-xs sm:text-sm text-slate-200 font-mono bg-slate-950/80 border border-slate-800 rounded-xl p-4">
+        <!-- 試験結果がJSで挿入される -->
+      </div>
+      <div class="mt-4 flex justify-end gap-2">
+        <button id="btn-repair-buggy" class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer">
+          車両を整備・修復する
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ポーズ・バギーカスタマイズ・環境設定・セーブ/ロードメニュー [Esc] -->
+  <div id="pause-modal" class="fixed inset-0 z-40 hidden items-center justify-center bg-slate-950/85 backdrop-blur-md p-3 sm:p-5">
+    <div class="max-w-4xl w-full max-h-[90vh] flex flex-col bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden">
+      <!-- ヘッダー＆タブ -->
+      <div class="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 bg-slate-950/70 border-b border-slate-800">
+        <div class="flex items-center gap-2">
+          <span class="text-sm sm:text-base font-bold text-white">AFTERLIGHT システムメニュー</span>
+          <span class="text-xs text-slate-400 hidden sm:inline">[Esc で切替]</span>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          <button data-tab="buggy" class="menu-tab px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 text-slate-950 cursor-pointer">バギー改造・車庫</button>
+          <button data-tab="env" class="menu-tab px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer">時刻・天候・音響</button>
+          <button data-tab="save" class="menu-tab px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer">セーブ・ロード</button>
+        </div>
+        <button id="btn-resume" class="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer">
+          探索に戻る
+        </button>
+      </div>
+
+      <!-- タブコンテンツ -->
+      <div class="p-5 overflow-y-auto space-y-5 flex-1">
+        <!-- タブ1: バギーカスタマイズ＆ガレージ -->
+        <div id="tab-buggy" class="space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+            <div class="text-xs text-slate-300">
+              車体ダメージ: <span id="ui-buggy-dmg" class="font-mono font-bold text-emerald-400">0%</span> ／
+              積載バナナ: <span id="ui-buggy-bananas" class="font-mono font-bold text-yellow-300">3本</span>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button id="btn-add-banana" class="px-3 py-1.5 rounded-lg bg-yellow-500/20 hover:bg-yellow-500/30 border border-yellow-400/40 text-yellow-200 text-xs font-semibold cursor-pointer">
+                🍌 バナナを追加 (+1)
+              </button>
+              <button id="btn-garage-store" class="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-xs font-semibold cursor-pointer">
+                ガレージに保管 / 呼出
+              </button>
+              <button id="btn-run-test-now" class="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-xs font-semibold cursor-pointer">
+                耐久テスト診断を実行
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+            <!-- 車体カラー -->
+            <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+              <label class="block text-slate-400 mb-1.5">車体カラー</label>
+              <div class="flex flex-wrap gap-2">
+                <button data-part="color" data-val="#4b5320" class="part-btn px-2.5 py-1 rounded bg-[#4b5320] text-white border border-white/20 cursor-pointer">ODグリーン</button>
+                <button data-part="color" data-val="#b45309" class="part-btn px-2.5 py-1 rounded bg-[#b45309] text-white border border-white/20 cursor-pointer">錆砂漠色</button>
+                <button data-part="color" data-val="#eab308" class="part-btn px-2.5 py-1 rounded bg-[#eab308] text-slate-950 font-bold border border-white/20 cursor-pointer">試験イエロー</button>
+                <button data-part="color" data-val="#334155" class="part-btn px-2.5 py-1 rounded bg-[#334155] text-white border border-white/20 cursor-pointer">スレート灰</button>
+              </div>
+            </div>
+
+            <!-- 車体フレーム -->
+            <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+              <label class="block text-slate-400 mb-1.5">車体フレーム</label>
+              <select id="sel-frame" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100">
+                <option value="standard">標準チューブラーフレーム</option>
+                <option value="heavy">重装甲ロールケージ</option>
+                <option value="light">軽量林道フレーム</option>
+              </select>
+            </div>
+
+            <!-- 外装 -->
+            <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+              <label class="block text-slate-400 mb-1.5">外装パネル</label>
+              <select id="sel-body" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100">
+                <option value="utility">汎用ミリタリー外装</option>
+                <option value="scout">偵察スリムカウル</option>
+                <option value="armored">強化耐衝撃プレート</option>
+              </select>
+            </div>
+
+            <!-- ライト -->
+            <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+              <label class="block text-slate-400 mb-1.5">ライト構成</label>
+              <select id="sel-lights" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100">
+                <option value="dual">標準ツインヘッドライト</option>
+                <option value="rally">ルーフ4連ラリーランプ</option>
+                <option value="wide">広角サーチライト仕様</option>
+              </select>
+            </div>
+
+            <!-- 屋根 -->
+            <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+              <label class="block text-slate-400 mb-1.5">屋根（ルーフ）</label>
+              <select id="sel-roof" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100">
+                <option value="none">オープンルーフ（なし）</option>
+                <option value="canvas">劣化キャンバス幌</option>
+                <option value="hardtop">アルミハードトップ</option>
+              </select>
+            </div>
+
+            <!-- バンパー -->
+            <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+              <label class="block text-slate-400 mb-1.5">フロントバンパー</label>
+              <select id="sel-bumper" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100">
+                <option value="stock">標準パイプバンパー</option>
+                <option value="bullbar">重鋼製ブルバー</option>
+                <option value="winch">ウインチ＆スキッドガード</option>
+              </select>
+            </div>
+
+            <!-- 荷台 -->
+            <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+              <label class="block text-slate-400 mb-1.5">荷台（カーゴベッド）</label>
+              <select id="sel-bed" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100">
+                <option value="flat">フラット荷台</option>
+                <option value="cage">高柵メッシュ荷台</option>
+                <option value="extended">延長テスト荷台</option>
+              </select>
+            </div>
+
+            <!-- 収納箱 -->
+            <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+              <label class="block text-slate-400 mb-1.5">収納箱</label>
+              <select id="sel-storage" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100">
+                <option value="none">なし</option>
+                <option value="ammo">旧軍用弾薬ケース</option>
+                <option value="pelican">防水ハードケース</option>
+              </select>
+            </div>
+
+            <!-- 無線アンテナ -->
+            <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+              <label class="block text-slate-400 mb-1.5">無線アンテナ</label>
+              <select id="sel-antenna" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100">
+                <option value="none">なし</option>
+                <option value="whip">長尺ホイップアンテナ</option>
+                <option value="dual_comm">SITE-09 受信デュアルアンテナ</option>
+              </select>
+            </div>
+
+            <!-- 調査機材ラック -->
+            <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3 sm:col-span-2 lg:col-span-3">
+              <label class="block text-slate-400 mb-1.5">調査機材ラック</label>
+              <select id="sel-rack" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100">
+                <option value="none">未搭載</option>
+                <option value="sensor">環境センサー＆スペクトラムラック</option>
+                <option value="anomaly_rig">心霊電磁波（EMF）解析ユニット</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- タブ2: 時刻・天候・音響 -->
+        <div id="tab-env" class="hidden space-y-4 text-xs sm:text-sm">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3">
+              <div class="font-bold text-white">時間帯コントロール</div>
+              <div class="flex items-center justify-between">
+                <span class="text-slate-300">現在時刻: <b id="ui-clock-text" class="font-mono text-amber-300">16:30</b></span>
+                <label class="flex items-center gap-2 cursor-pointer text-xs">
+                  <input id="chk-auto-time" type="checkbox" checked class="rounded" />
+                  <span>時間経過を有効</span>
+                </label>
+              </div>
+              <input id="rng-time" type="range" min="0" max="24" step="0.1" value="16.5" class="w-full" />
+              <div class="flex gap-2">
+                <button data-time="10.0" class="preset-time px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer">昼 (10:00)</button>
+                <button data-time="17.5" class="preset-time px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer">夕暮れ (17:30)</button>
+                <button data-time="23.5" class="preset-time px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer">深夜 (23:30)</button>
+              </div>
+            </div>
+
+            <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3">
+              <div class="font-bold text-white">天候＆環境音響</div>
+              <div class="flex gap-2">
+                <button data-weather="clear" class="weather-btn px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer">晴れ</button>
+                <button data-weather="cloudy" class="weather-btn px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs cursor-pointer">曇り</button>
+                <button data-weather="rain" class="weather-btn px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer">雨</button>
+              </div>
+              <div class="pt-2">
+                <div class="flex justify-between text-xs text-slate-300 mb-1">
+                  <span>マスター音量 (Web Audio)</span>
+                  <span id="ui-vol-label">65%</span>
+                </div>
+                <input id="rng-volume" type="range" min="0" max="1" step="0.05" value="0.65" class="w-full" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- タブ3: セーブ・ロード -->
+        <div id="tab-save" class="hidden space-y-4 text-xs sm:text-sm">
+          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3">
+            <div class="font-bold text-white">ローカルストレージ保存・復元（3スロット）</div>
+            <p class="text-xs text-slate-400">プレイヤー位置、バギーの改造パーツ・保管状態・バナナ数、時刻・天候、心霊発生回数を保存できます。</p>
+            <div id="save-slots-container" class="space-y-2.5"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /**
+     * PROJECT: AFTERLIGHT — 3D廃施設探索シミュレーター
+     * 単一HTMLファイル内にThree.jsシーン構築、モジュール建築群、地下SITE-09、
+     * 心霊現象エンジン、4WDバギー＆パーツ換装、耐久試験＆バナナ物理、Web Audio音響を統合。
+     */
+
+    // =========================================================
+    // 1. ユーティリティ＆通知システム
+    // =========================================================
+    let toastTimeout = null;
+    function showToast(title, desc, isParanormal = false) {
+      const el = document.getElementById('event-toast');
+      const titleEl = document.getElementById('event-toast-title');
+      const descEl = document.getElementById('event-toast-desc');
+      titleEl.textContent = title;
+      descEl.textContent = desc;
+      if (isParanormal) {
+        el.className = 'opacity-100 transition-opacity duration-300 max-w-md bg-red-950/90 backdrop-blur-md border border-red-500/70 text-red-100 px-4 py-2.5 rounded-xl shadow-2xl text-xs sm:text-sm';
+      } else {
+        el.className = 'opacity-100 transition-opacity duration-300 max-w-md bg-slate-900/90 backdrop-blur-md border border-emerald-500/50 text-emerald-100 px-4 py-2.5 rounded-xl shadow-xl text-xs sm:text-sm';
+      }
+      if (toastTimeout) clearTimeout(toastTimeout);
+      toastTimeout = setTimeout(() => {
+        el.classList.remove('opacity-100');
+        el.classList.add('opacity-0');
+      }, 4200);
+    }
+
+    function formatTime(hoursFloat) {
+      const h = Math.floor(((hoursFloat % 24) + 24) % 24);
+      const m = Math.floor((hoursFloat - Math.floor(hoursFloat)) * 60);
+      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    }
+
+    // =========================================================
+    // 2. Web Audio API プロシージャル音響エンジン
+    // =========================================================
+    class SoundEngine {
+      constructor() {
+        this.ctx = null;
+        this.masterGain = null;
+        this.windGain = null;
+        this.rainGain = null;
+        this.volume = 0.65;
+        this.initialized = false;
+      }
+
+      init() {
+        if (this.initialized) {
+          if (this.ctx && this.ctx.state === 'suspended') {
+            this.ctx.resume().catch(() => {});
+          }
+          return;
+        }
+        try {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          this.ctx = new AudioCtx();
+          this.masterGain = this.ctx.createGain();
+          this.masterGain.gain.value = this.volume;
+          this.masterGain.connect(this.ctx.destination);
+
+          // ホワイトノイズバッファ生成（風・雨・無線ノイズ用）
+          const bufferSize = this.ctx.sampleRate * 2;
+          const noiseBuffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+          const data = noiseBuffer.getChannelData(0);
+          for (let i = 0; i < bufferSize; i++) {
+            data[i] = Math.random() * 2 - 1;
+          }
+
+          // 環境風ループ
+          const windSrc = this.ctx.createBufferSource();
+          windSrc.buffer = noiseBuffer;
+          windSrc.loop = true;
+          const windFilter = this.ctx.createBiquadFilter();
+          windFilter.type = 'bandpass';
+          windFilter.frequency.value = 340;
+          windFilter.Q.value = 2.5;
+          this.windGain = this.ctx.createGain();
+          this.windGain.gain.value = 0.06;
+          windSrc.connect(windFilter);
+          windFilter.connect(this.windGain);
+          this.windGain.connect(this.masterGain);
+          windSrc.start();
+
+          // 雨音ループ
+          const rainSrc = this.ctx.createBufferSource();
+          rainSrc.buffer = noiseBuffer;
+          rainSrc.loop = true;
+          const rainFilter = this.ctx.createBiquadFilter();
+          rainFilter.type = 'highpass';
+          rainFilter.frequency.value = 1400;
+          this.rainGain = this.ctx.createGain();
+          this.rainGain.gain.value = 0.0;
+          rainSrc.connect(rainFilter);
+          rainFilter.connect(this.rainGain);
+          this.rainGain.connect(this.masterGain);
+          rainSrc.start();
+
+          this.initialized = true;
+        } catch (e) {
+          console.warn('Web Audio init failed:', e);
+        }
+      }
+
+      setVolume(v) {
+        this.volume = v;
+        if (this.masterGain && this.ctx) {
+          this.masterGain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.05);
+        }
+      }
+
+      updateEnvironment(isIndoors, isUnderground, weather) {
+        if (!this.initialized || !this.ctx) return;
+        const now = this.ctx.currentTime;
+        const targetWind = isUnderground ? 0.01 : (isIndoors ? 0.02 : (weather === 'rain' ? 0.11 : 0.06));
+        const targetRain = (!isUnderground && !isIndoors && weather === 'rain') ? 0.14 : ((!isUnderground && isIndoors && weather === 'rain') ? 0.03 : 0.0);
+        this.windGain.gain.setTargetAtTime(targetWind, now, 0.25);
+        this.rainGain.gain.setTargetAtTime(targetRain, now, 0.25);
+      }
+
+      playFootstep(isUnderground = false) {
+        if (!this.initialized || !this.ctx) return;
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        const baseFreq = isUnderground ? 115 : 85;
+        osc.frequency.setValueAtTime(baseFreq + Math.random() * 25, now);
+        osc.frequency.exponentialRampToValueAtTime(32, now + 0.08);
+        gain.gain.setValueAtTime(0.09, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+        osc.connect(gain);
+        gain.connect(this.masterGain);
+        osc.start(now);
+        osc.stop(now + 0.095);
+      }
+
+      playMetalCreak(pitchScale = 1.0) {
+        if (!this.initialized || !this.ctx) return;
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        const f0 = 190 * pitchScale;
+        osc.frequency.setValueAtTime(f0, now);
+        osc.frequency.linearRampToValueAtTime(f0 * 1.18, now + 0.18);
+        osc.frequency.linearRampToValueAtTime(f0 * 0.88, now + 0.42);
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.value = f0 * 1.5;
+        filter.Q.value = 5;
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.06, now + 0.08);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.masterGain);
+        osc.start(now);
+        osc.stop(now + 0.46);
+      }
+
+      playClick() {
+        if (!this.initialized || !this.ctx) return;
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(680, now);
+        osc.frequency.exponentialRampToValueAtTime(220, now + 0.04);
+        gain.gain.setValueAtTime(0.06, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+        osc.connect(gain);
+        gain.connect(this.masterGain);
+        osc.start(now);
+        osc.stop(now + 0.05);
+      }
+
+      playParanormalSting() {
+        if (!this.initialized || !this.ctx) return;
+        const now = this.ctx.currentTime;
+        [58, 82.4, 116.5].forEach((freq, idx) => {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = idx === 1 ? 'sawtooth' : 'sine';
+          osc.frequency.setValueAtTime(freq, now);
+          osc.frequency.linearRampToValueAtTime(freq * (0.94 + Math.random() * 0.12), now + 0.9);
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.055, now + 0.12);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 1.0);
+          osc.connect(gain);
+          gain.connect(this.masterGain);
+          osc.start(now);
+          osc.stop(now + 1.05);
+        });
+      }
+    }
+
+    const sound = new SoundEngine();
+
+    // =========================================================
+    // 3. ゲーム状態管理（セーブ/ロード対象）
+    // =========================================================
+    const state = {
+      timeOfDay: 16.5, // 0〜24
+      autoTime: true,
+      weather: 'cloudy', // 'clear' | 'cloudy' | 'rain'
+      flashlightOn: true,
+      cameraMode: 0, // 0: 通常, 1: 暗視(NV), 2: CCTVモノクロ
+      inBuggy: false,
+      buggyStoredInGarage: false,
+      buggyPos: new THREE.Vector3(14, 0, 12),
+      buggyYaw: 0.4,
+      buggySpeed: 0,
+      buggySteer: 0,
+      buggyDamage: 0, // 0〜100
+      buggyBananas: 3,
+      buggyParts: {
+        color: '#4b5320',
+        frame: 'standard',
+        body: 'utility',
+        lights: 'dual',
+        roof: 'canvas',
+        bumper: 'stock',
+        bed: 'flat',
+        storage: 'ammo',
+        antenna: 'whip',
+        rack: 'sensor'
+      },
+      paranormalCount: 0,
+      lastTestReport: null,
+      isUnderground: false,
+      currentZone: '管理棟・中央広場'
+    };
+
+    // =========================================================
+    // 4. Three.js シーン・カメラ・レンダラー・ライティング
+    // =========================================================
+    const canvas = document.getElementById('game-canvas');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x1b2226);
+    scene.fog = new THREE.FogExp2(0x1b2226, 0.0065);
+
+    const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 450);
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+
+    // 太陽光・環境光・懐中電灯
+    const hemiLight = new THREE.HemisphereLight(0x8fa8b8, 0x2a261e, 0.65);
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight(0xffe4b5, 1.3);
+    sunLight.position.set(60, 90, 45);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.width = 2048;
+    sunLight.shadow.mapSize.height = 2048;
+    sunLight.shadow.camera.near = 10;
+    sunLight.shadow.camera.far = 260;
+    const d = 95;
+    sunLight.shadow.camera.left = -d;
+    sunLight.shadow.camera.right = d;
+    sunLight.shadow.camera.top = d;
+    sunLight.shadow.camera.bottom = -d;
+    scene.add(sunLight);
+
+    // プレイヤー懐中電灯（SpotLight）
+    const flashlight = new THREE.SpotLight(0xfff5d6, 3.2, 48, Math.PI / 5.2, 0.45, 1.2);
+    flashlight.castShadow = true;
+    flashlight.shadow.mapSize.width = 1024;
+    flashlight.shadow.mapSize.height = 1024;
+    camera.add(flashlight);
+    const flashlightTarget = new THREE.Object3D();
+    flashlightTarget.position.set(0, 0, -10);
+    camera.add(flashlightTarget);
+    flashlight.target = flashlightTarget;
+    scene.add(camera);
+
+    // プレイヤー位置・視点変数
+    const player = {
+      pos: new THREE.Vector3(0, 1.7, 26),
+      velY: 0,
+      yaw: 0,
+      pitch: 0,
+      crouching: false,
+      stepTimer: 0
+    };
+
+    // =========================================================
+    // 5. 再利用可能な老朽化マテリアル群（錆・苔・壁劣化・地下SITE-09）
+    // =========================================================
+    const mats = {
+      ground: new THREE.MeshStandardMaterial({ color: 0x2c3527, roughness: 0.95, metalness: 0.02 }),
+      road: new THREE.MeshStandardMaterial({ color: 0x34373b, roughness: 0.9, metalness: 0.08 }),
+      testTrack: new THREE.MeshStandardMaterial({ color: 0x2b2d30, roughness: 0.85, metalness: 0.15 }),
+      wallOld: new THREE.MeshStandardMaterial({ color: 0x6b685e, roughness: 0.88, metalness: 0.05 }),
+      wallMoss: new THREE.MeshStandardMaterial({ color: 0x46593e, roughness: 0.92, metalness: 0.04 }),
+      roofRust: new THREE.MeshStandardMaterial({ color: 0x5c3624, roughness: 0.78, metalness: 0.45 }),
+      metalRust: new THREE.MeshStandardMaterial({ color: 0x6e3b23, roughness: 0.72, metalness: 0.55 }),
+      darkSteel: new THREE.MeshStandardMaterial({ color: 0x262b30, roughness: 0.6, metalness: 0.65 }),
+      woodOld: new THREE.MeshStandardMaterial({ color: 0x543c28, roughness: 0.9, metalness: 0.05 }),
+      foliage: new THREE.MeshStandardMaterial({ color: 0x264422, roughness: 0.85, metalness: 0.02 }),
+      trunk: new THREE.MeshStandardMaterial({ color: 0x3b2a1e, roughness: 0.95, metalness: 0.0 }),
+      site09Wall: new THREE.MeshStandardMaterial({ color: 0x1e242b, roughness: 0.75, metalness: 0.25 }),
+      site09Accent: new THREE.MeshStandardMaterial({ color: 0x591c21, roughness: 0.65, metalness: 0.3 }),
+      fluorescentOn: new THREE.MeshBasicMaterial({ color: 0xdff6ff }),
+      fluorescentOff: new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.4, metalness: 0.2 }),
+      monitorGlow: new THREE.MeshBasicMaterial({ color: 0x1e4d3b }),
+      banana: new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.38, metalness: 0.05 })
+    };
+
+    // インタラクティブ対象リスト＆コリジョンボックス
+    const interactables = []; // { mesh, label, type, data }
+    const colliders = [];     // THREE.Box3
+    const flickeringLights = []; // { light, bulbMesh, baseIntensity, phase }
+    const swayProps = [];      // { obj, baseRotZ, amp, speed, phase }
+    const rainDrops = [];
+
+    function addBoxCollider(obj) {
+      obj.updateWorldMatrix(true, true);
+      const box = new THREE.Box3().setFromObject(obj);
+      if (!box.isEmpty()) {
+        colliders.push(box);
+      }
+    }
+
+    // =========================================================
+    // 6. 地形・山間森林・道路・中央広場・車両テストコース構築
+    // =========================================================
+    const worldGroup = new THREE.Group();
+    scene.add(worldGroup);
+
+    // 広大な地面（500haスケール感を演出する拡張グラウンド＋周辺山稜）
+    const groundMesh = new THREE.Mesh(new THREE.PlaneGeometry(420, 420), mats.ground);
+    groundMesh.rotation.x = -Math.PI / 2;
+    groundMesh.receiveShadow = true;
+    worldGroup.add(groundMesh);
+
+    // 周囲の山々（山間部軍事施設の雰囲気）
+    const mountainGeo = new THREE.ConeGeometry(42, 48, 7);
+    for (let i = 0; i < 28; i++) {
+      const angle = (i / 28) * Math.PI * 2;
+      const dist = 145 + (i % 3) * 24;
+      const m = new THREE.Mesh(mountainGeo, i % 2 === 0 ? mats.foliage : mats.ground);
+      m.position.set(Math.cos(angle) * dist, 20 + (i % 4) * 5, Math.sin(angle) * dist);
+      m.scale.set(1.1 + (i % 3) * 0.25, 0.8 + (i % 2) * 0.45, 1.1);
+      worldGroup.add(m);
+    }
+
+    // 屋外道路・広場・テストコース路面
+    function createRoad(x, z, w, d, rotY = 0) {
+      const road = new THREE.Mesh(new THREE.BoxGeometry(w, 0.06, d), mats.road);
+      road.position.set(x, 0.02, z);
+      road.rotation.y = rotY;
+      road.receiveShadow = true;
+      worldGroup.add(road);
+    }
+    createRoad(0, 14, 26, 26); // 中央広場
+    createRoad(0, 55, 8, 60);  // 南北幹線道路
+    createRoad(28, 14, 46, 8); // 東西連絡道路（テストコースへ）
+    createRoad(-28, 14, 42, 8);// 西側道路（倉庫群へ）
+
+    // 車両テストコース（東側 x: 52〜96, z: -12〜34）
+    const trackGroup = new THREE.Group();
+    trackGroup.position.set(74, 0, 12);
+    worldGroup.add(trackGroup);
+
+    const trackPad = new THREE.Mesh(new THREE.BoxGeometry(44, 0.08, 44), mats.testTrack);
+    trackPad.position.y = 0.03;
+    trackPad.receiveShadow = true;
+    trackGroup.add(trackPad);
+
+    // 悪路テスト用の凹凸バンプ＆傾斜ランプ
+    for (let i = 0; i < 5; i++) {
+      const bump = new THREE.Mesh(new THREE.BoxGeometry(7, 0.45 + (i % 2) * 0.25, 2.2), mats.metalRust);
+      bump.position.set(-10, 0.2, -10 + i * 5.2);
+      bump.rotation.x = (i % 2 === 0 ? 1 : -1) * 0.14;
+      bump.castShadow = true;
+      bump.receiveShadow = true;
+      trackGroup.add(bump);
+    }
+    // 傾斜ランプ（転倒・荷重テスト用）
+    const ramp = new THREE.Mesh(new THREE.BoxGeometry(8, 1.2, 6), mats.wallOld);
+    ramp.position.set(8, 0.45, -6);
+    ramp.rotation.x = 0.22;
+    ramp.castShadow = true;
+    ramp.receiveShadow = true;
+    trackGroup.add(ramp);
+
+    // テストコンソール＆計測ゲート
+    const testConsole = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.2, 0.9), mats.darkSteel);
+    testConsole.position.set(56, 0.6, 2);
+    testConsole.castShadow = true;
+    worldGroup.add(testConsole);
+    addBoxCollider(testConsole);
+    interactables.push({
+      mesh: testConsole,
+      label: '車両耐久テストを実行＆報告書を表示（バナナ生存確認含む）',
+      type: 'test_console'
+    });
+
+    // 森林エリア（建物間の広い空き地・山林）
+    const treeTrunkGeo = new THREE.CylinderGeometry(0.25, 0.42, 4.5, 6);
+    const treeCrownGeo = new THREE.ConeGeometry(2.6, 6.5, 7);
+    const treeCoords = [
+      [-14, 34], [-22, 38], [18, 36], [26, 40], [-45, -10], [-52, 6],
+      [42, 34], [50, 28], [-16, -24], [22, -26], [38, -22], [-36, 30]
+    ];
+    treeCoords.forEach(([tx, tz], idx) => {
+      const tree = new THREE.Group();
+      tree.position.set(tx, 0, tz);
+      const trunk = new THREE.Mesh(treeTrunkGeo, mats.trunk);
+      trunk.position.y = 2.25;
+      trunk.castShadow = true;
+      tree.add(trunk);
+
+      const crown = new THREE.Mesh(treeCrownGeo, mats.foliage);
+      crown.position.y = 6.2;
+      crown.castShadow = true;
+      tree.add(crown);
+
+      // 風で揺れる枝葉
+      swayProps.push({
+        obj: crown,
+        baseRotZ: 0,
+        amp: 0.035,
+        speed: 1.1 + (idx % 3) * 0.25,
+        phase: idx * 0.8
+      });
+
+      worldGroup.add(tree);
+      addBoxCollider(trunk);
+    });
+
+    // =========================================================
+    // 7. モジュール建築群（管理棟・宿舎・倉庫・車両整備工場・通信施設）
+    // =========================================================
+    function createOpenableDoor(parent, x, y, z, width = 1.3, height = 2.3, rotY = 0, label = 'ドアを開閉') {
+      const pivot = new THREE.Group();
+      pivot.position.set(x, y, z);
+      pivot.rotation.y = rotY;
+      const doorMesh = new THREE.Mesh(new THREE.BoxGeometry(width, height, 0.12), mats.woodOld);
+      doorMesh.position.set(width / 2, height / 2, 0);
+      doorMesh.castShadow = true;
+      doorMesh.receiveShadow = true;
+      pivot.add(doorMesh);
+      parent.add(pivot);
+
+      const entry = {
+        mesh: doorMesh,
+        pivot,
+        open: false,
+        targetAngle: 0,
+        label,
+        type: 'door'
+      };
+      interactables.push(entry);
+      return entry;
+    }
+
+    function createDrawerProp(parent, x, y, z, rotY = 0) {
+      const cabinet = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.9, 0.6), mats.metalRust);
+      cabinet.position.set(x, y + 0.45, z);
+      cabinet.rotation.y = rotY;
+      cabinet.castShadow = true;
+      cabinet.receiveShadow = true;
+      parent.add(cabinet);
+      addBoxCollider(cabinet);
+
+      const drawer = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.22, 0.12), mats.darkSteel);
+      drawer.position.set(x, y + 0.65, z + 0.32);
+      drawer.rotation.y = rotY;
+      parent.add(drawer);
+
+      const entry = {
+        mesh: drawer,
+        pulled: false,
+        basePos: drawer.position.clone(),
+        rotY,
+        label: '引き出しを調べる',
+        type: 'drawer'
+      };
+      interactables.push(entry);
+      return entry;
+    }
+
+    function createFluorescentLight(parent, x, y, z, intensity = 1.6, flicker = true) {
+      const bulb = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.08, 0.25), mats.fluorescentOn);
+      bulb.position.set(x, y, z);
+      parent.add(bulb);
+
+      const pLight = new THREE.PointLight(0xdff6ff, intensity, 11, 1.6);
+      pLight.position.set(x, y - 0.25, z);
+      parent.add(pLight);
+
+      const entry = {
+        light: pLight,
+        bulbMesh: bulb,
+        baseIntensity: intensity,
+        flicker,
+        isOn: true,
+        phase: Math.random() * 10
+      };
+      flickeringLights.push(entry);
+
+      interactables.push({
+        mesh: bulb,
+        label: '蛍光灯スイッチを操作',
+        type: 'light',
+        lightEntry: entry
+      });
+      return entry;
+    }
+
+    /**
+     * 汎用モジュール建物ビルダー（出入口開口部・屋根・老朽化壁・室内設備を自動構成）
+     */
+    function buildModularBuilding(opts) {
+      const {
+        name, x, z, width, depth, height = 4.2,
+        wallMat = mats.wallOld, roofMat = mats.roofRust,
+        hasDoorSouth = true, hasDrawer = true, hasLight = true,
+        extraPropColor = null
+      } = opts;
+
+      const bGroup = new THREE.Group();
+      bGroup.position.set(x, 0, z);
+      worldGroup.add(bGroup);
+
+      const wallThick = 0.35;
+      const doorW = 1.5;
+
+      // 北壁
+      const northWall = new THREE.Mesh(new THREE.BoxGeometry(width, height, wallThick), wallMat);
+      northWall.position.set(0, height / 2, -depth / 2);
+      northWall.castShadow = true;
+      northWall.receiveShadow = true;
+      bGroup.add(northWall);
+      addBoxCollider(northWall);
+
+      // 西壁
+      const westWall = new THREE.Mesh(new THREE.BoxGeometry(wallThick, height, depth), mats.wallMoss);
+      westWall.position.set(-width / 2, height / 2, 0);
+      westWall.castShadow = true;
+      westWall.receiveShadow = true;
+      bGroup.add(westWall);
+      addBoxCollider(westWall);
+
+      // 東壁
+      const eastWall = new THREE.Mesh(new THREE.BoxGeometry(wallThick, height, depth), wallMat);
+      eastWall.position.set(width / 2, height / 2, 0);
+      eastWall.castShadow = true;
+      eastWall.receiveShadow = true;
+      bGroup.add(eastWall);
+      addBoxCollider(eastWall);
+
+      // 南壁（ドア開口部付き）
+      if (hasDoorSouth) {
+        const sideW = (width - doorW) / 2;
+        const leftWall = new THREE.Mesh(new THREE.BoxGeometry(sideW, height, wallThick), wallMat);
+        leftWall.position.set(-doorW / 2 - sideW / 2, height / 2, depth / 2);
+        leftWall.castShadow = true;
+        leftWall.receiveShadow = true;
+        bGroup.add(leftWall);
+        addBoxCollider(leftWall);
+
+        const rightWall = new THREE.Mesh(new THREE.BoxGeometry(sideW, height, wallThick), wallMat);
+        rightWall.position.set(doorW / 2 + sideW / 2, height / 2, depth / 2);
+        rightWall.castShadow = true;
+        rightWall.receiveShadow = true;
+        bGroup.add(rightWall);
+        addBoxCollider(rightWall);
+
+        const lintel = new THREE.Mesh(new THREE.BoxGeometry(doorW, height - 2.4, wallThick), wallMat);
+        lintel.position.set(0, 2.4 + (height - 2.4) / 2, depth / 2);
+        bGroup.add(lintel);
+
+        createOpenableDoor(bGroup, -doorW / 2, 0, depth / 2, doorW - 0.1, 2.35, 0, `${name}のドアを開閉`);
+      } else {
+        const southWall = new THREE.Mesh(new THREE.BoxGeometry(width, height, wallThick), wallMat);
+        southWall.position.set(0, height / 2, depth / 2);
+        southWall.castShadow = true;
+        bGroup.add(southWall);
+        addBoxCollider(southWall);
+      }
+
+      // 屋根（少し傾いた老朽トタン/コンクリート屋根）
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(width + 0.6, 0.28, depth + 0.6), roofMat);
+      roof.position.set(0, height + 0.12, 0);
+      roof.rotation.z = 0.015;
+      roof.castShadow = true;
+      bGroup.add(roof);
+
+      // 室内フロア
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(width - 0.4, depth - 0.4), mats.road);
+      floor.rotation.x = -Math.PI / 2;
+      floor.position.y = 0.04;
+      floor.receiveShadow = true;
+      bGroup.add(floor);
+
+      if (hasDrawer) {
+        createDrawerProp(bGroup, -width / 2 + 1.1, 0.04, -depth / 2 + 1.0, 0);
+      }
+      if (hasLight) {
+        createFluorescentLight(bGroup, 0, height - 0.25, 0, 1.5, true);
+      }
+      if (extraPropColor) {
+        const crate = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.0, 1.1), new THREE.MeshStandardMaterial({ color: extraPropColor, roughness: 0.7 }));
+        crate.position.set(width / 2 - 1.3, 0.54, -depth / 2 + 1.2);
+        crate.castShadow = true;
+        bGroup.add(crate);
+        addBoxCollider(crate);
+      }
+
+      return bGroup;
+    }
+
+    // 管理棟・宿舎群・倉庫群・車両整備工場・通信施設を配置
+    buildModularBuilding({ name: '管理棟', x: 0, z: -6, width: 11, depth: 9, extraPropColor: 0x3b5978 });
+    buildModularBuilding({ name: '宿舎棟（隊員個室・食堂・浴室）', x: -15, z: -6, width: 12, depth: 10, extraPropColor: 0x6e5a42 });
+    buildModularBuilding({ name: '大型物資倉庫', x: -34, z: -4, width: 14, depth: 12, extraPropColor: 0x4b5320 });
+    buildModularBuilding({ name: '車両整備工場（ガレージ）', x: 18, z: -6, width: 13, depth: 11, extraPropColor: 0x854d0e });
+    buildModularBuilding({ name: '通信施設', x: 34, z: -8, width: 9, depth: 8, extraPropColor: 0x1e3a5f });
+
+    // 通信アンテナ塔
+    const commTower = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.45, 16, 6), mats.metalRust);
+    commTower.position.set(38, 8, -12);
+    commTower.castShadow = true;
+    worldGroup.add(commTower);
+
+    // 監視モニター（心霊映像イベント対象）
+    const monitorMesh = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.75, 0.45), mats.monitorGlow);
+    monitorMesh.position.set(2.5, 1.25, -8.2);
+    worldGroup.add(monitorMesh);
+    interactables.push({
+      mesh: monitorMesh,
+      label: '監視モニターを覗き込む',
+      type: 'monitor'
+    });
+
+    // =========================================================
+    // 8. 地下極秘施設 SITE-09（入口・研究・監視・隔離・最深部）
+    // =========================================================
+    const site09Group = new THREE.Group();
+    const SITE09_Y = -28;
+    site09Group.position.set(0, SITE09_Y, -24);
+    worldGroup.add(site09Group);
+
+    // 地上と地下SITE-09をつなぐ降下シャフト（ハッチ＆階段スロープ）
+    const hatchGroup = new THREE.Group();
+    hatchGroup.position.set(0, 0, -14.5);
+    worldGroup.add(hatchGroup);
+
+    const hatchFrame = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.25, 2.8), mats.site09Accent);
+    hatchFrame.position.y = 0.1;
+    hatchGroup.add(hatchFrame);
+
+    interactables.push({
+      mesh: hatchFrame,
+      label: '地下極秘施設 SITE-09 へ降下 / 地上へ帰還',
+      type: 'site09_toggle'
+    });
+
+    // SITE-09 地下フロア＆通路・区画（入口→研究→監視→隔離→最深部）
+    const s09Floor = new THREE.Mesh(new THREE.BoxGeometry(44, 0.5, 44), mats.site09Wall);
+    s09Floor.position.set(0, -0.25, -14);
+    site09Group.add(s09Floor);
+
+    const s09Ceiling = new THREE.Mesh(new THREE.BoxGeometry(44, 0.5, 44), mats.site09Wall);
+    s09Ceiling.position.set(0, 4.2, -14);
+    site09Group.add(s09Ceiling);
+
+    // 地下外周壁
+    const s09Walls = [
+      [0, 2, -36, 44, 4.2, 0.6],
+      [0, 2, 8, 44, 4.2, 0.6],
+      [-22, 2, -14, 0.6, 4.2, 44],
+      [22, 2, -14, 0.6, 4.2, 44]
+    ];
+    s09Walls.forEach(([wx, wy, wz, ww, wh, wd]) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(ww, wh, wd), mats.site09Wall);
+      m.position.set(wx, wy, wz);
+      site09Group.add(m);
+    });
+
+    // SITE-09 照明（赤みを帯びた不気味な蛍光灯）
+    [
+      [-10, 3.8, -4],
+      [10, 3.8, -4],
+      [-10, 3.8, -18],
+      [10, 3.8, -18],
+      [0, 3.8, -30]
+    ].forEach(([lx, ly, lz], i) => {
+      const bulb = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.08, 0.22), mats.fluorescentOn);
+      bulb.position.set(lx, ly, lz);
+      site09Group.add(bulb);
+      const pl = new THREE.PointLight(i % 2 === 0 ? 0xff6b6b : 0x7dd3fc, 1.8, 13, 1.5);
+      pl.position.set(lx, ly - 0.3, lz);
+      site09Group.add(pl);
+      flickeringLights.push({
+        light: pl,
+        bulbMesh: bulb,
+        baseIntensity: 1.8,
+        flicker: true,
+        isOn: true,
+        phase: i * 1.7
+      });
+    });
+
+    // 地下帰還ハッチ（SITE-09内）
+    const s09ReturnPad = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.2, 2.6), mats.site09Accent);
+    s09ReturnPad.position.set(0, 0.1, 4);
+    site09Group.add(s09ReturnPad);
+    interactables.push({
+      mesh: s09ReturnPad,
+      label: '地上施設へ戻る（SITE-09 脱出）',
+      type: 'site09_toggle'
+    });
+
+    // 心霊「人影（シャドウ）」メッシュ（通常は非表示、現象時に出現）
+    const shadowFigure = new THREE.Group();
+    const sBody = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.22, 0.32, 1.55, 8),
+      new THREE.MeshBasicMaterial({ color: 0x050507, transparent: true, opacity: 0.88 })
+    );
+    sBody.position.y = 0.8;
+    const sHead = new THREE.Mesh(
+      new THREE.SphereGeometry(0.2, 8, 8),
+      new THREE.MeshBasicMaterial({ color: 0x050507, transparent: true, opacity: 0.88 })
+    );
+    sHead.position.y = 1.75;
+    shadowFigure.add(sBody, sHead);
+    shadowFigure.visible = false;
+    scene.add(shadowFigure);
+
+    // =========================================================
+    // 9. 4WDバギー + 3Dパーツ換装 + 物理バナナ群
+    // =========================================================
+    const buggyGroup = new THREE.Group();
+    buggyGroup.position.copy(state.buggyPos);
+    buggyGroup.rotation.y = state.buggyYaw;
+    scene.add(buggyGroup);
+
+    const buggyBodyMat = new THREE.MeshStandardMaterial({
+      color: state.buggyParts.color,
+      roughness: 0.55,
+      metalness: 0.35
+    });
+
+    // 車輪（4WD）
+    const wheelGeo = new THREE.CylinderGeometry(0.55, 0.55, 0.42, 14);
+    wheelGeo.rotateZ(Math.PI / 2);
+    const wheelMeshes = [];
+    const wheelOffsets = [
+      [-1.05, 0.55, 1.35],
+      [1.05, 0.55, 1.35],
+      [-1.05, 0.55, -1.35],
+      [1.05, 0.55, -1.35]
+    ];
+    wheelOffsets.forEach(([wx, wy, wz]) => {
+      const w = new THREE.Mesh(wheelGeo, mats.darkSteel);
+      w.position.set(wx, wy, wz);
+      w.castShadow = true;
+      buggyGroup.add(w);
+      wheelMeshes.push(w);
+    });
+
+    // カスタマイズ可能パーツコンテナ
+    const partNodes = {
+      frame: new THREE.Group(),
+      body: new THREE.Group(),
+      lights: new THREE.Group(),
+      roof: new THREE.Group(),
+      bumper: new THREE.Group(),
+      bed: new THREE.Group(),
+      storage: new THREE.Group(),
+      antenna: new THREE.Group(),
+      rack: new THREE.Group(),
+      bananas: new THREE.Group()
+    };
+    Object.values(partNodes).forEach(g => buggyGroup.add(g));
+
+    // 前照灯＆後部灯
+    const headLightL = new THREE.SpotLight(0xfff7dc, 4.0, 55, Math.PI / 4.5, 0.4, 1.1);
+    headLightL.position.set(-0.65, 1.05, 1.8);
+    const headTarget = new THREE.Object3D();
+    headTarget.position.set(0, 0.3, 16);
+    buggyGroup.add(headLightL, headTarget);
+    headLightL.target = headTarget;
+
+    const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xff1e1e });
+    const tailLightL = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.08), tailLightMat);
+    tailLightL.position.set(-0.75, 0.95, -2.05);
+    const tailLightR = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.08), tailLightMat);
+    tailLightR.position.set(0.75, 0.95, -2.05);
+    buggyGroup.add(tailLightL, tailLightR);
+
+    // 物理バナナメッシュ群（荷台上で揺れ・加速・衝撃で転がる）
+    const bananaItems = []; // { mesh, vx, vz, rx, rz }
+    function rebuildBananas() {
+      while (partNodes.bananas.children.length > 0) {
+        partNodes.bananas.remove(partNodes.bananas.children[0]);
+      }
+      bananaItems.length = 0;
+      const count = Math.min(state.buggyBananas, 12);
+      for (let i = 0; i < count; i++) {
+        const bMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.28, 4, 8), mats.banana);
+        bMesh.rotation.z = Math.PI / 2.4;
+        const bx = ((i % 3) - 1) * 0.28;
+        const bz = -1.25 - Math.floor(i / 3) * 0.24;
+        bMesh.position.set(bx, 0.92, bz);
+        bMesh.castShadow = true;
+        partNodes.bananas.add(bMesh);
+        bananaItems.push({
+          mesh: bMesh,
+          vx: 0,
+          vz: 0,
+          baseX: bx,
+          baseZ: bz
+        });
+      }
+      document.getElementById('hud-bananas').textContent = `${state.buggyBananas} 本`;
+      document.getElementById('ui-buggy-bananas').textContent = `${state.buggyBananas}本`;
+    }
+
+    function clearGroup(grp) {
+      while (grp.children.length > 0) {
+        grp.remove(grp.children[0]);
+      }
+    }
+
+    /**
+     * 選択されたパーツ設定を3Dバギーモデルへ即時反映
+     */
+    function applyBuggyCustomization() {
+      const p = state.buggyParts;
+      buggyBodyMat.color.set(p.color);
+
+      clearGroup(partNodes.frame);
+      clearGroup(partNodes.body);
+      clearGroup(partNodes.lights);
+      clearGroup(partNodes.roof);
+      clearGroup(partNodes.bumper);
+      clearGroup(partNodes.bed);
+      clearGroup(partNodes.storage);
+      clearGroup(partNodes.antenna);
+      clearGroup(partNodes.rack);
+
+      // フレーム
+      const frameThick = p.frame === 'heavy' ? 0.14 : (p.frame === 'light' ? 0.06 : 0.09);
+      const frameBar = new THREE.Mesh(new THREE.BoxGeometry(1.7, frameThick, 3.4), mats.darkSteel);
+      frameBar.position.set(0, 0.65, 0);
+      partNodes.frame.add(frameBar);
+      if (p.frame === 'heavy') {
+        const cage = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.95, 1.5), mats.metalRust);
+        cage.position.set(0, 1.35, 0.1);
+        partNodes.frame.add(cage);
+      }
+
+      // 外装
+      const bodyW = p.body === 'scout' ? 1.55 : (p.body === 'armored' ? 1.92 : 1.76);
+      const bodyH = p.body === 'armored' ? 0.62 : 0.48;
+      const bodyMesh = new THREE.Mesh(new THREE.BoxGeometry(bodyW, bodyH, 2.2), buggyBodyMat);
+      bodyMesh.position.set(0, 0.85, 0.35);
+      bodyMesh.castShadow = true;
+      partNodes.body.add(bodyMesh);
+
+      // ライト
+      const lampGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.12, 10);
+      lampGeo.rotateX(Math.PI / 2);
+      const lampMat = new THREE.MeshBasicMaterial({ color: 0xfffbeb });
+      const l1 = new THREE.Mesh(lampGeo, lampMat);
+      l1.position.set(-0.62, 1.02, 1.52);
+      const l2 = new THREE.Mesh(lampGeo, lampMat);
+      l2.position.set(0.62, 1.02, 1.52);
+      partNodes.lights.add(l1, l2);
+      if (p.lights === 'rally') {
+        for (let i = -1.5; i <= 1.5; i += 1) {
+          const rl = new THREE.Mesh(lampGeo, lampMat);
+          rl.position.set(i * 0.35, 1.82, 0.55);
+          partNodes.lights.add(rl);
+        }
+      }
+
+      // 屋根
+      if (p.roof === 'canvas') {
+        const tarp = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.1, 1.55), mats.wallMoss);
+        tarp.position.set(0, 1.82, 0.1);
+        partNodes.roof.add(tarp);
+      } else if (p.roof === 'hardtop') {
+        const ht = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.14, 1.65), buggyBodyMat);
+        ht.position.set(0, 1.85, 0.1);
+        partNodes.roof.add(ht);
+      }
+
+      // バンパー
+      const bmpLen = p.bumper === 'bullbar' ? 0.45 : (p.bumper === 'winch' ? 0.38 : 0.22);
+      const bmp = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.28, bmpLen), mats.darkSteel);
+      bmp.position.set(0, 0.68, 1.55 + bmpLen / 2);
+      partNodes.bumper.add(bmp);
+
+      // 荷台
+      const bedZLen = p.bed === 'extended' ? 1.55 : 1.15;
+      const bedFloor = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.12, bedZLen), mats.metalRust);
+      bedFloor.position.set(0, 0.78, -0.75 - (bedZLen - 1.15) / 2);
+      partNodes.bed.add(bedFloor);
+      if (p.bed === 'cage') {
+        const railL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.35, bedZLen), mats.darkSteel);
+        railL.position.set(-0.78, 0.98, bedFloor.position.z);
+        const railR = railL.clone();
+        railR.position.x = 0.78;
+        partNodes.bed.add(railL, railR);
+      }
+
+      // 収納箱
+      if (p.storage !== 'none') {
+        const boxMat = p.storage === 'ammo' ? mats.wallMoss : new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.4 });
+        const stBox = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.36, 0.42), boxMat);
+        stBox.position.set(0.52, 0.98, -1.35);
+        partNodes.storage.add(stBox);
+      }
+
+      // 無線アンテナ
+      if (p.antenna !== 'none') {
+        const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.025, 2.2, 6), mats.darkSteel);
+        ant.position.set(-0.78, 1.85, -1.4);
+        partNodes.antenna.add(ant);
+        if (p.antenna === 'dual_comm') {
+          const ant2 = ant.clone();
+          ant2.position.x = 0.78;
+          partNodes.antenna.add(ant2);
+        }
+      }
+
+      // 調査機材ラック
+      if (p.rack !== 'none') {
+        const rackBox = new THREE.Mesh(
+          new THREE.BoxGeometry(0.65, 0.35, 0.45),
+          p.rack === 'anomaly_rig' ? new THREE.MeshBasicMaterial({ color: 0x10b981 }) : mats.darkSteel
+        );
+        rackBox.position.set(-0.45, 0.98, -1.15);
+        partNodes.rack.add(rackBox);
+      }
+
+      rebuildBananas();
+    }
+
+    applyBuggyCustomization();
+
+    // バギー乗車インタラクション
+    const buggyHitMesh = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.6, 3.6), new THREE.MeshBasicMaterial({ visible: false }));
+    buggyHitMesh.position.set(0, 0.9, 0);
+    buggyGroup.add(buggyHitMesh);
+    interactables.push({
+      mesh: buggyHitMesh,
+      label: '4WDバギーに乗車する（[E]で降車）',
+      type: 'buggy_enter'
+    });
+
+    // =========================================================
+    // 10. 車両耐久テスト＆バナナ生存確認レポート
+    // =========================================================
+    function runVehicleDurabilityTest() {
+      const dmg = Math.round(state.buggyDamage);
+      const bananas = state.buggyBananas;
+      const partsCount = Object.values(state.buggyParts).filter(v => v !== 'none').length;
+
+      // バナナ生存判定：ダメージが85%以上だと一部潰れる可能性がある
+      let bananaStatus = '完全生存（傷なし・転がり良好）';
+      if (bananas <= 0) {
+        bananaStatus = '積載なし（テスト対象 0本）';
+      } else if (dmg >= 85) {
+        bananaStatus = `一部圧壊注意（${bananas}本中 ${Math.max(1, Math.floor(bananas / 2))}本に衝撃痕）`;
+      } else if (dmg >= 40) {
+        bananaStatus = `生存確認（${bananas}本すべて無事・荷台内で活発に移動）`;
+      }
+
+      const reportHtml = `
+        <div class="text-amber-300 font-bold">■ 試験ID: AL-TEST-${Math.floor(1000 + Math.random() * 9000)}</div>
+        <div>・走行性能テスト: <span class="text-emerald-300">合格（4WDトルク伝達 正常）</span></div>
+        <div>・悪路／障害物接触テスト: <span class="text-emerald-300">走破確認（搭載パーツ ${partsCount}点）</span></div>
+        <div>・車体ダメージ評価: <span class="${dmg > 50 ? 'text-red-400' : 'text-sky-300'}">${dmg}%（${dmg > 60 ? '要整備' : '運用許容範囲'}）</span></div>
+        <div>・荷重テスト: <span class="text-emerald-300">基準値内</span></div>
+        <div class="pt-2 border-t border-slate-800 text-yellow-300 font-bold">
+          ・バナナ生存確認: <span>${bananaStatus}</span>
+        </div>
+      `;
+      state.lastTestReport = reportHtml;
+      document.getElementById('test-report-content').innerHTML = reportHtml;
+      openModal('test-report-modal');
+      sound.playClick();
+    }
+
+    // =========================================================
+    // 11. 雨パーティクルシステム
+    // =========================================================
+    const rainGeo = new THREE.BufferGeometry();
+    const rainCount = 900;
+    const rainPositions = new Float32Array(rainCount * 3);
+    for (let i = 0; i < rainCount; i++) {
+      rainPositions[i * 3] = (Math.random() - 0.5) * 70;
+      rainPositions[i * 3 + 1] = Math.random() * 26;
+      rainPositions[i * 3 + 2] = (Math.random() - 0.5) * 70;
+    }
+    rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
+    const rainMat = new THREE.PointsMaterial({ color: 0x93c5fd, size: 0.14, transparent: true, opacity: 0.65 });
+    const rainPoints = new THREE.Points(rainGeo, rainMat);
+    rainPoints.visible = false;
+    scene.add(rainPoints);
+
+    // =========================================================
+    // 12. 心霊現象エンジン（通常区域＆SITE-09高頻度）
+    // =========================================================
+    let paranormalTimer = 7.5;
+    function triggerParanormalEvent() {
+      state.paranormalCount++;
+      const pool = [
+        {
+          title: '心霊現象：無人の足音',
+          desc: '誰もいないはずの通路奥から、規則的な靴音が響いては止まった……',
+          action: () => sound.playFootstep(state.isUnderground)
+        },
+        {
+          title: '心霊現象：照明の急激な点滅',
+          desc: '近くの蛍光灯が異常な周波数で明滅し、空間が歪んだように感じられる。',
+          action: () => {
+            sound.playMetalCreak(1.3);
+            flickeringLights.forEach(fl => {
+              fl.light.intensity = 0.1;
+              setTimeout(() => { fl.light.intensity = fl.baseIntensity; }, 220);
+            });
+          }
+        },
+        {
+          title: '心霊現象：人影の気配',
+          desc: '視界の隅に黒い人影が立ち尽くしていたが、目を凝らすと消えていた。',
+          action: () => {
+            sound.playParanormalSting();
+            const ang = player.yaw + (Math.random() - 0.5) * 1.1;
+            const dist = 5.5 + Math.random() * 4.0;
+            shadowFigure.position.set(
+              player.pos.x - Math.sin(ang) * dist,
+              state.isUnderground ? SITE09_Y : 0,
+              player.pos.z - Math.cos(ang) * dist
+            );
+            shadowFigure.visible = true;
+            setTimeout(() => { shadowFigure.visible = false; }, 1600);
+          }
+        },
+        {
+          title: '心霊現象：金属軋み音と無線ノイズ',
+          desc: '古い鉄骨がきしみ、周波数の合わない無線ノイズが耳元をかすめた。',
+          action: () => {
+            sound.playMetalCreak(0.75);
+            sound.playParanormalSting();
+          }
+        },
+        {
+          title: '心霊現象：扉の勝手な開閉',
+          desc: '誰も触れていない扉が軋み音を立てて動いた。',
+          action: () => {
+            sound.playMetalCreak(1.05);
+            const doors = interactables.filter(it => it.type === 'door');
+            if (doors.length > 0) {
+              const d = doors[Math.floor(Math.random() * doors.length)];
+              d.open = !d.open;
+              d.targetAngle = d.open ? Math.PI / 2.2 : 0;
+            }
+          }
+        }
+      ];
+
+      const chosen = pool[Math.floor(Math.random() * pool.length)];
+      chosen.action();
+      showToast(chosen.title, chosen.desc, true);
+    }
+
+    // =========================================================
+    // 13. 入力制御（キーボード・マウス・ポインタロック）
+    // =========================================================
+    const keys = {};
+    let isPointerLocked = false;
+    let activeModalId = null;
+
+    function openModal(id) {
+      closeAllModals();
+      const el = document.getElementById(id);
+      if (el) {
+        el.classList.remove('hidden');
+        el.classList.add('flex');
+        activeModalId = id;
+        if (document.pointerLockElement) {
+          document.exitPointerLock();
+        }
+      }
+    }
+
+    function closeAllModals() {
+      ['map-modal', 'test-report-modal', 'pause-modal'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.classList.add('hidden');
+          el.classList.remove('flex');
+        }
+      });
+      activeModalId = null;
+    }
+
+    document.getElementById('btn-start-explore').addEventListener('click', () => {
+      sound.init();
+      sound.playClick();
+      document.getElementById('pointer-lock-overlay').classList.add('hidden');
+      canvas.requestPointerLock?.();
+    });
+
+    document.addEventListener('pointerlockchange', () => {
+      isPointerLocked = document.pointerLockElement === canvas;
+      if (!isPointerLocked && !activeModalId && document.getElementById('pointer-lock-overlay').classList.contains('hidden')) {
+        // 必要なら再ロック誘導
+      }
+    });
+
+    document.addEventListener('mousemove', (e) => {
+      if (!isPointerLocked || activeModalId) return;
+      const sens = 0.0022;
+      player.yaw -= e.movementX * sens;
+      player.pitch -= e.movementY * sens;
+      player.pitch = Math.max(-Math.PI / 2.1, Math.min(Math.PI / 2.1, player.pitch));
+    });
+
+    window.addEventListener('keydown', (e) => {
+      keys[e.code] = true;
+
+      if (e.code === 'Escape') {
+        if (activeModalId) {
+          closeAllModals();
+          canvas.requestPointerLock?.();
+        } else {
+          openModal('pause-modal');
+        }
+        return;
+      }
+
+      if (activeModalId) return;
+
+      if (e.code === 'KeyF') {
+        state.flashlightOn = !state.flashlightOn;
+        flashlight.visible = state.flashlightOn;
+        document.getElementById('hud-flashlight').textContent = state.flashlightOn ? 'ON' : 'OFF';
+        sound.playClick();
+      }
+
+      if (e.code === 'KeyC') {
+        state.cameraMode = (state.cameraMode + 1) % 3;
+        const overlay = document.getElementById('camera-overlay');
+        const label = document.getElementById('cam-mode-label');
+        const hudCam = document.getElementById('hud-camera');
+        canvas.classList.remove('filter-nv', 'filter-cctv');
+        if (state.cameraMode === 0) {
+          overlay.classList.add('hidden');
+          hudCam.textContent = 'OFF';
+        } else if (state.cameraMode === 1) {
+          canvas.classList.add('filter-nv');
+          overlay.classList.remove('hidden');
+          label.textContent = 'REC // NIGHT-VISION (暗視)';
+          hudCam.textContent = 'NV';
+        } else {
+          canvas.classList.add('filter-cctv');
+          overlay.classList.remove('hidden');
+          label.textContent = 'CCTV-09 // MONOCHROME';
+          hudCam.textContent = 'CCTV';
+        }
+        sound.playClick();
+      }
+
+      if (e.code === 'KeyM') {
+        drawTacticalMap();
+        openModal('map-modal');
+      }
+
+      if (e.code === 'KeyE') {
+        handleInteract();
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      keys[e.code] = false;
+    });
+
+    // =========================================================
+    // 14. インタラクション処理（[E]キー）
+    // =========================================================
+    const raycaster = new THREE.Raycaster();
+    let currentTarget = null;
+
+    function findLookedInteractable() {
+      raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+      const meshes = interactables.map(it => it.mesh);
+      const hits = raycaster.intersectObjects(meshes, false);
+      if (hits.length > 0 && hits[0].distance <= 4.5) {
+        return interactables.find(it => it.mesh === hits[0].object) || null;
+      }
+      return null;
+    }
+
+    function handleInteract() {
+      sound.init();
+
+      // バギー乗車中なら降車
+      if (state.inBuggy) {
+        state.inBuggy = false;
+        state.buggySpeed = 0;
+        player.pos.set(
+          buggyGroup.position.x - Math.cos(buggyGroup.rotation.y) * 2.2,
+          0,
+          buggyGroup.position.z + Math.sin(buggyGroup.rotation.y) * 2.2
+        );
+        document.getElementById('hud-mode').textContent = '一人称探索';
+        showToast('バギー降車', '4WDバギーから降りました。', false);
+        sound.playClick();
+        return;
+      }
+
+      const target = findLookedInteractable();
+      if (!target) return;
+
+      sound.playClick();
+      if (target.type === 'door') {
+        target.open = !target.open;
+        target.targetAngle = target.open ? Math.PI / 2.15 : 0;
+        showToast('ドア操作', target.open ? 'ドアを開けました。' : 'ドアを閉めました。', false);
+      } else if (target.type === 'drawer') {
+        target.pulled = !target.pulled;
+        const shift = target.pulled ? 0.35 : 0;
+        target.mesh.position.x = target.basePos.x + Math.sin(target.rotY) * shift;
+        target.mesh.position.z = target.basePos.z + Math.cos(target.rotY) * shift;
+        showToast('引き出し調査', target.pulled ? '古い軍用書類と錆びた鍵束が見つかった。' : '引き出しを閉めました。', false);
+      } else if (target.type === 'light') {
+        const le = target.lightEntry;
+        le.isOn = !le.isOn;
+        le.light.intensity = le.isOn ? le.baseIntensity : 0;
+        le.bulbMesh.material = le.isOn ? mats.fluorescentOn : mats.fluorescentOff;
+      } else if (target.type === 'monitor') {
+        triggerParanormalEvent();
+        showToast('監視モニター', '砂嵐の向こうにSITE-09の廊下が一瞬映し出された……', true);
+      } else if (target.type === 'site09_toggle') {
+        state.isUnderground = !state.isUnderground;
+        if (state.isUnderground) {
+          player.pos.set(0, SITE09_Y, 1.5);
+          scene.fog = new THREE.FogExp2(0x0c0709, 0.022);
+          scene.background = new THREE.Color(0x0c0709);
+          showToast('SITE-09 進入', '地下極秘研究施設 SITE-09 に降下しました。心霊現象の発生率が上昇しています。', true);
+        } else {
+          player.pos.set(0, 0, -12.2);
+          scene.fog = new THREE.FogExp2(0x1b2226, 0.0065);
+          scene.background = new THREE.Color(0x1b2226);
+          showToast('地上帰還', '地上施設エリアに戻りました。', false);
+        }
+      } else if (target.type === 'buggy_enter') {
+        if (state.buggyStoredInGarage) {
+          state.buggyStoredInGarage = false;
+          buggyGroup.visible = true;
+          buggyGroup.position.set(18, 0, -6);
+        }
+        state.inBuggy = true;
+        document.getElementById('hud-mode').textContent = '4WDバギー運転中';
+        showToast('4WDバギー乗車', 'WASDで運転、Shiftでブースト、[E]で降車できます。', false);
+      } else if (target.type === 'test_console') {
+        runVehicleDurabilityTest();
+      }
+    }
+
+    // =========================================================
+    // 15. マップ描画 [M]
+    // =========================================================
+    function drawTacticalMap() {
+      const mCanvas = document.getElementById('map-canvas');
+      const ctx = mCanvas.getContext('2d');
+      const w = mCanvas.width = mCanvas.clientWidth || 500;
+      const h = mCanvas.height = mCanvas.clientHeight || 500;
+      ctx.clearRect(0, 0, w, h);
+
+      ctx.fillStyle = '#0b1117';
+      ctx.fillRect(0, 0, w, h);
+
+      // グリッド
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 10; i++) {
+        const p = (w / 10) * i;
+        ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, h); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(w, p); ctx.stroke();
+      }
+
+      const toMapX = (wx) => w / 2 + wx * 2.4;
+      const toMapY = (wz) => h / 2 + wz * 2.4;
+
+      // テストコース領域
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+      ctx.fillRect(toMapX(52), toMapY(-10), 44 * 2.4, 44 * 2.4);
+      ctx.fillStyle = '#7dd3fc';
+      ctx.font = '11px sans-serif';
+      ctx.fillText('車両テストコース', toMapX(55), toMapY(-12));
+
+      // 主要建物マーカー
+      const bMarks = [
+        ['管理棟', 0, -6],
+        ['宿舎群', -15, -6],
+        ['物資倉庫', -34, -4],
+        ['整備工場', 18, -6],
+        ['通信施設', 34, -8]
+      ];
+      ctx.fillStyle = '#94a3b8';
+      bMarks.forEach(([label, bx, bz]) => {
+        ctx.fillRect(toMapX(bx) - 10, toMapY(bz) - 8, 20, 16);
+        ctx.fillText(label, toMapX(bx) - 18, toMapY(bz) - 12);
+      });
+
+      // SITE-09 マーカー
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(toMapX(0), toMapY(-24), 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillText('SITE-09 (地下)', toMapX(8), toMapY(-22));
+
+      // バギー位置
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.arc(toMapX(buggyGroup.position.x), toMapY(buggyGroup.position.z), 6, 0, Math.PI * 2);
+      ctx.fill();
+
+      // プレイヤー位置
+      ctx.fillStyle = '#10b981';
+      ctx.beginPath();
+      ctx.arc(toMapX(player.pos.x), toMapY(player.pos.z), 7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // =========================================================
+    // 16. UIイベント（メニュー・カスタマイズ・環境・セーブ/ロード）
+    // =========================================================
+    document.querySelectorAll('.menu-tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.menu-tab').forEach(b => {
+          b.className = 'menu-tab px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer';
+        });
+        btn.className = 'menu-tab px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 text-slate-950 cursor-pointer';
+        ['buggy', 'env', 'save'].forEach(t => {
+          document.getElementById(`tab-${t}`).classList.toggle('hidden', btn.dataset.tab !== t);
+        });
+        if (btn.dataset.tab === 'save') renderSaveSlots();
+      });
+    });
+
+    document.getElementById('btn-resume').addEventListener('click', () => {
+      closeAllModals();
+      canvas.requestPointerLock?.();
+    });
+    document.getElementById('btn-close-map').addEventListener('click', () => {
+      closeAllModals();
+      canvas.requestPointerLock?.();
+    });
+    document.getElementById('btn-close-report').addEventListener('click', () => {
+      closeAllModals();
+      canvas.requestPointerLock?.();
+    });
+
+    // バギーカラー＆セレクト変更
+    document.querySelectorAll('.part-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.buggyParts.color = btn.dataset.val;
+        applyBuggyCustomization();
+        sound.playClick();
+      });
+    });
+
+    const partSelectMap = {
+      'sel-frame': 'frame',
+      'sel-body': 'body',
+      'sel-lights': 'lights',
+      'sel-roof': 'roof',
+      'sel-bumper': 'bumper',
+      'sel-bed': 'bed',
+      'sel-storage': 'storage',
+      'sel-antenna': 'antenna',
+      'sel-rack': 'rack'
+    };
+    Object.entries(partSelectMap).forEach(([id, key]) => {
+      const sel = document.getElementById(id);
+      sel.value = state.buggyParts[key];
+      sel.addEventListener('change', () => {
+        state.buggyParts[key] = sel.value;
+        applyBuggyCustomization();
+        sound.playClick();
+      });
+    });
+
+    document.getElementById('btn-add-banana').addEventListener('click', () => {
+      state.buggyBananas = Math.min(12, state.buggyBananas + 1);
+      rebuildBananas();
+      sound.playClick();
+      showToast('バナナ積載', `荷台にバナナを追加しました（現在 ${state.buggyBananas} 本）。`, false);
+    });
+
+    document.getElementById('btn-garage-store').addEventListener('click', () => {
+      state.buggyStoredInGarage = !state.buggyStoredInGarage;
+      if (state.buggyStoredInGarage) {
+        state.inBuggy = false;
+        buggyGroup.visible = false;
+        showToast('ガレージ保管', '4WDバギーを車両整備工場ガレージに保管しました。', false);
+      } else {
+        buggyGroup.visible = true;
+        buggyGroup.position.set(18, 0, -6);
+        showToast('ガレージ呼出', '4WDバギーを整備工場前に呼び出しました。', false);
+      }
+      sound.playClick();
+    });
+
+    document.getElementById('btn-run-test-now').addEventListener('click', runVehicleDurabilityTest);
+    document.getElementById('btn-repair-buggy').addEventListener('click', () => {
+      state.buggyDamage = 0;
+      document.getElementById('ui-buggy-dmg').textContent = '0%';
+      runVehicleDurabilityTest();
+    });
+
+    // 時刻・天候・音量
+    const rngTime = document.getElementById('rng-time');
+    rngTime.addEventListener('input', () => {
+      state.timeOfDay = parseFloat(rngTime.value);
+      document.getElementById('ui-clock-text').textContent = formatTime(state.timeOfDay);
+    });
+    document.getElementById('chk-auto-time').addEventListener('change', (e) => {
+      state.autoTime = e.target.checked;
+    });
+    document.querySelectorAll('.preset-time').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.timeOfDay = parseFloat(btn.dataset.time);
+        rngTime.value = state.timeOfDay;
+        document.getElementById('ui-clock-text').textContent = formatTime(state.timeOfDay);
+      });
+    });
+
+    document.querySelectorAll('.weather-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.weather = btn.dataset.weather;
+        document.querySelectorAll('.weather-btn').forEach(b => {
+          b.className = 'weather-btn px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer';
+        });
+        btn.className = 'weather-btn px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs cursor-pointer';
+        rainPoints.visible = (state.weather === 'rain');
+      });
+    });
+
+    const rngVol = document.getElementById('rng-volume');
+    rngVol.addEventListener('input', () => {
+      const v = parseFloat(rngVol.value);
+      sound.init();
+      sound.setVolume(v);
+      document.getElementById('ui-vol-label').textContent = `${Math.round(v * 100)}%`;
+    });
+
+    // セーブ・ロード（localStorage）
+    function renderSaveSlots() {
+      const container = document.getElementById('save-slots-container');
+      container.innerHTML = '';
+      for (let i = 1; i <= 3; i++) {
+        const key = `afterlight_save_slot_${i}`;
+        const raw = localStorage.getItem(key);
+        let summary = '空きスロット';
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw);
+            summary = `${formatTime(parsed.timeOfDay)} / ${parsed.currentZone} / バナナ${parsed.buggyBananas}本`;
+          } catch (_) {}
+        }
+
+        const row = document.createElement('div');
+        row.className = 'flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5';
+        row.innerHTML = `
+          <div>
+            <div class="font-bold text-slate-100 text-xs">スロット ${i}</div>
+            <div class="text-[11px] text-slate-400 font-mono">${summary}</div>
+          </div>
+          <div class="flex gap-2">
+            <button data-slot="${i}" class="btn-save-slot px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs cursor-pointer">保存</button>
+            <button data-slot="${i}" class="btn-load-slot px-3 py-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-100 text-xs cursor-pointer">読込</button>
+          </div>
+        `;
+        container.appendChild(row);
+      }
+
+      container.querySelectorAll('.btn-save-slot').forEach(b => {
+        b.addEventListener('click', () => {
+          const payload = {
+            timeOfDay: state.timeOfDay,
+            weather: state.weather,
+            playerPos: player.pos.toArray(),
+            buggyPos: buggyGroup.position.toArray(),
+            buggyYaw: buggyGroup.rotation.y,
+            buggyDamage: state.buggyDamage,
+            buggyBananas: state.buggyBananas,
+            buggyParts: state.buggyParts,
+            isUnderground: state.isUnderground,
+            currentZone: state.currentZone
+          };
+          localStorage.setItem(`afterlight_save_slot_${b.dataset.slot}`, JSON.stringify(payload));
+          sound.playClick();
+          renderSaveSlots();
+          showToast('セーブ完了', `スロット ${b.dataset.slot} に現在の探索状態を保存しました。`, false);
+        });
+      });
+
+      container.querySelectorAll('.btn-load-slot').forEach(b => {
+        b.addEventListener('click', () => {
+          const raw = localStorage.getItem(`afterlight_save_slot_${b.dataset.slot}`);
+          if (!raw) return;
+          try {
+            const p = JSON.parse(raw);
+            state.timeOfDay = p.timeOfDay ?? 16.5;
+            state.weather = p.weather ?? 'cloudy';
+            if (Array.isArray(p.playerPos)) player.pos.fromArray(p.playerPos);
+            if (Array.isArray(p.buggyPos)) buggyGroup.position.fromArray(p.buggyPos);
+            buggyGroup.rotation.y = p.buggyYaw ?? 0;
+            state.buggyDamage = p.buggyDamage ?? 0;
+            state.buggyBananas = p.buggyBananas ?? 3;
+            if (p.buggyParts) state.buggyParts = { ...state.buggyParts, ...p.buggyParts };
+            state.isUnderground = Boolean(p.isUnderground);
+            applyBuggyCustomization();
+            rainPoints.visible = (state.weather === 'rain');
+            sound.playClick();
+            showToast('ロード完了', `スロット ${b.dataset.slot} からデータを復元しました。`, false);
+          } catch (err) {
+            console.error(err);
+          }
+        });
+      });
+    }
+
+    // =========================================================
+    // 17. メインループ（物理・移動・バギー＆バナナ・環境・心霊）
+    // =========================================================
+    let lastTime = performance.now();
+
+    function updateEnvironment(dt) {
+      if (state.autoTime) {
+        state.timeOfDay = (state.timeOfDay + dt * 0.04) % 24;
+      }
+      document.getElementById('hud-time').textContent = formatTime(state.timeOfDay);
+      document.getElementById('ui-clock-text').textContent = formatTime(state.timeOfDay);
+      rngTime.value = state.timeOfDay;
+
+      const weatherLabel = state.weather === 'clear' ? '晴れ' : (state.weather === 'rain' ? '雨' : '曇り');
+      document.getElementById('hud-weather').textContent = weatherLabel;
+
+      // 昼夜の太陽高度と明るさ
+      const sunAngle = ((state.timeOfDay - 6) / 24) * Math.PI * 2;
+      const sunHeight = Math.sin(sunAngle);
+      sunLight.position.set(Math.cos(sunAngle) * 90, Math.max(-10, sunHeight * 95), 45);
+      const dayFactor = Math.max(0.08, Math.min(1.0, sunHeight * 0.85 + 0.35));
+      const rainDarken = state.weather === 'rain' ? 0.65 : (state.weather === 'cloudy' ? 0.85 : 1.0);
+
+      if (!state.isUnderground) {
+        sunLight.intensity = dayFactor * 1.35 * rainDarken;
+        hemiLight.intensity = dayFactor * 0.72 * rainDarken;
+        const skyColor = new THREE.Color().setHSL(0.58, 0.25, Math.max(0.04, dayFactor * 0.22 * rainDarken));
+        scene.background = skyColor;
+        scene.fog.color.copy(skyColor);
+      } else {
+        sunLight.intensity = 0;
+        hemiLight.intensity = 0.14;
+      }
+
+      // 雨パーティクル更新
+      if (rainPoints.visible) {
+        const posAttr = rainGeo.getAttribute('position');
+        for (let i = 0; i < rainCount; i++) {
+          let y = posAttr.getY(i) - 24 * dt;
+          if (y < 0) y = 26;
+          posAttr.setY(i, y);
+        }
+        posAttr.needsUpdate = true;
+        rainPoints.position.set(player.pos.x, player.pos.y, player.pos.z);
+      }
+
+      // 蛍光灯のちらつき
+      const nowSec = performance.now() * 0.001;
+      flickeringLights.forEach(fl => {
+        if (!fl.isOn) return;
+        if (fl.flicker && Math.sin(nowSec * 19 + fl.phase) > 0.94) {
+          fl.light.intensity = fl.baseIntensity * 0.25;
+        } else {
+          fl.light.intensity = fl.baseIntensity;
+        }
+      });
+
+      // 植物・枝葉の風揺れ
+      swayProps.forEach(sp => {
+        const gust = state.weather === 'rain' ? 2.1 : 1.0;
+        sp.obj.rotation.z = sp.baseRotZ + Math.sin(nowSec * sp.speed + sp.phase) * sp.amp * gust;
+      });
+
+      sound.updateEnvironment(false, state.isUnderground, state.weather);
+    }
+
+    function updateBuggy(dt) {
+      if (state.buggyStoredInGarage) return;
+
+      if (state.inBuggy) {
+        const accel = (keys['KeyW'] || keys['ArrowUp'] ? 1 : 0) - (keys['KeyS'] || keys['ArrowDown'] ? 1 : 0);
+        const steerInput = (keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0) - (keys['KeyD'] || keys['ArrowRight'] ? 1 : 0);
+        const boost = keys['ShiftLeft'] || keys['ShiftRight'] ? 1.55 : 1.0;
+
+        const maxSpeed = 16.5 * boost;
+        if (accel !== 0) {
+          state.buggySpeed += accel * 24 * dt;
+        } else {
+          state.buggySpeed *= Math.pow(0.18, dt);
+        }
+        state.buggySpeed = Math.max(-8, Math.min(maxSpeed, state.buggySpeed));
+
+        if (Math.abs(state.buggySpeed) > 0.2) {
+          const dir = state.buggySpeed >= 0 ? 1 : -1;
+          buggyGroup.rotation.y += steerInput * 2.1 * dir * dt;
+        }
+
+        const prevX = buggyGroup.position.x;
+        const prevZ = buggyGroup.position.z;
+        buggyGroup.position.x += Math.sin(buggyGroup.rotation.y) * state.buggySpeed * dt;
+        buggyGroup.position.z += Math.cos(buggyGroup.rotation.y) * state.buggySpeed * dt;
+
+        // テストコースのバンプ・ランプによる車体傾斜＆ダメージ評価
+        const bx = buggyGroup.position.x;
+        const bz = buggyGroup.position.z;
+        const onBump = (bx > 60 && bx < 68 && bz > -13 && bz < 15);
+        const targetPitch = onBump ? Math.sin(performance.now() * 0.015) * 0.14 : -state.buggySpeed * 0.004;
+        const targetRoll = -steerInput * Math.min(1, Math.abs(state.buggySpeed) / 10) * 0.09;
+        buggyGroup.rotation.x += (targetPitch - buggyGroup.rotation.x) * Math.min(1, dt * 10);
+        buggyGroup.rotation.z += (targetRoll - buggyGroup.rotation.z) * Math.min(1, dt * 10);
+
+        if (onBump && Math.abs(state.buggySpeed) > 9) {
+          state.buggyDamage = Math.min(100, state.buggyDamage + dt * 4.5);
+          document.getElementById('ui-buggy-dmg').textContent = `${Math.round(state.buggyDamage)}%`;
+        }
+
+        // 荷台上のバナナが加速・旋回に合わせて転がる
+        bananaItems.forEach((b, idx) => {
+          const targetX = b.baseX + steerInput * 0.14 + Math.sin(performance.now() * 0.008 + idx) * 0.04;
+          const targetZ = b.baseZ - (state.buggySpeed / 16) * 0.18;
+          b.mesh.position.x += (targetX - b.mesh.position.x) * Math.min(1, dt * 8);
+          b.mesh.position.z += (targetZ - b.mesh.position.z) * Math.min(1, dt * 8);
+          b.mesh.rotation.x += state.buggySpeed * dt * 1.4;
+        });
+
+        // 車輪回転
+        wheelMeshes.forEach(w => {
+          w.rotation.x += state.buggySpeed * dt * 1.8;
+        });
+
+        // プレイヤー視点を運転席へ追従
+        const seatPos = new THREE.Vector3(0, 1.55, 0.15).applyMatrix4(buggyGroup.matrixWorld);
+        player.pos.copy(seatPos);
+        camera.position.copy(player.pos);
+        const euler = new THREE.Euler(player.pitch, buggyGroup.rotation.y + player.yaw * 0.35, 0, 'YXZ');
+        camera.quaternion.setFromEuler(euler);
+      }
+    }
+
+    function updatePlayer(dt) {
+      if (state.inBuggy) return;
+
+      const crouching = Boolean(keys['ControlLeft'] || keys['ControlRight']);
+      const sprinting = Boolean(keys['ShiftLeft'] || keys['ShiftRight']) && !crouching;
+      const eyeHeight = crouching ? 1.05 : 1.7;
+      const moveSpeed = crouching ? 2.6 : (sprinting ? 8.2 : 4.8);
+
+      let forward = (keys['KeyW'] || keys['ArrowUp'] ? 1 : 0) - (keys['KeyS'] || keys['ArrowDown'] ? 1 : 0);
+      let strafe = (keys['KeyD'] || keys['ArrowRight'] ? 1 : 0) - (keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0);
+
+      if (forward !== 0 || strafe !== 0) {
+        const len = Math.hypot(forward, strafe);
+        forward /= len;
+        strafe /= len;
+
+        const sinY = Math.sin(player.yaw);
+        const cosY = Math.cos(player.yaw);
+        const moveX = (-sinY * forward + cosY * strafe) * moveSpeed * dt;
+        const moveZ = (-cosY * forward - sinY * strafe) * moveSpeed * dt;
+
+        // X軸移動＆衝突判定（地上時）
+        player.pos.x += moveX;
+        if (!state.isUnderground) {
+          const pBox = new THREE.Box3(
+            new THREE.Vector3(player.pos.x - 0.35, player.pos.y, player.pos.z - 0.35),
+            new THREE.Vector3(player.pos.x + 0.35, player.pos.y + eyeHeight, player.pos.z + 0.35)
+          );
+          for (let i = 0; i < colliders.length; i++) {
+            if (pBox.intersectsBox(colliders[i])) {
+              player.pos.x -= moveX;
+              break;
+            }
+          }
+        }
+
+        // Z軸移動＆衝突判定（地上時）
+        player.pos.z += moveZ;
+        if (!state.isUnderground) {
+          const pBox = new THREE.Box3(
+            new THREE.Vector3(player.pos.x - 0.35, player.pos.y, player.pos.z - 0.35),
+            new THREE.Vector3(player.pos.x + 0.35, player.pos.y + eyeHeight, player.pos.z + 0.35)
+          );
+          for (let i = 0; i < colliders.length; i++) {
+            if (pBox.intersectsBox(colliders[i])) {
+              player.pos.z -= moveZ;
+              break;
+            }
+          }
+        }
+
+        // 足音
+        player.stepTimer -= dt * (sprinting ? 1.5 : 1.0);
+        if (player.stepTimer <= 0) {
+          player.stepTimer = 0.48;
+          sound.playFootstep(state.isUnderground);
+        }
+      }
+
+      // 区域判定更新
+      if (state.isUnderground) {
+        state.currentZone = '極秘施設 SITE-09（地下研究・監視・最深部）';
+        document.getElementById('zone-badge').textContent = '地下極秘区画';
+        document.getElementById('zone-badge').className = 'text-[11px] font-bold tracking-wider uppercase px-2 py-0.5 rounded bg-red-500/20 text-red-300 border border-red-500/40';
+      } else {
+        document.getElementById('zone-badge').textContent = '地上区域';
+        document.getElementById('zone-badge').className = 'text-[11px] font-bold tracking-wider uppercase px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30';
+        if (player.pos.x > 48) state.currentZone = '車両テストコース＆悪路試験場';
+        else if (player.pos.x > 12) state.currentZone = '車両整備工場・通信施設';
+        else if (player.pos.x < -24) state.currentZone = '大型物資倉庫群・山林';
+        else if (player.pos.x < -9) state.currentZone = '宿舎群（隊員個室・食堂・浴室）';
+        else state.currentZone = '管理棟・中央広場';
+      }
+      document.getElementById('zone-name').textContent = state.currentZone;
+
+      // カメラ反映
+      const bob = (forward !== 0 || strafe !== 0) ? Math.sin(performance.now() * 0.011) * 0.035 : 0;
+      camera.position.set(player.pos.x, player.pos.y + eyeHeight + bob, player.pos.z);
+      const euler = new THREE.Euler(player.pitch, player.yaw, 0, 'YXZ');
+      camera.quaternion.setFromEuler(euler);
+
+      // インタラクトプロンプト表示
+      currentTarget = findLookedInteractable();
+      const promptEl = document.getElementById('interact-prompt');
+      if (currentTarget) {
+        document.getElementById('interact-text').textContent = currentTarget.label;
+        promptEl.classList.remove('hidden');
+      } else {
+        promptEl.classList.add('hidden');
+      }
+    }
+
+    function animate(now) {
+      requestAnimationFrame(animate);
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+
+      // ドア開閉スムーズ補間
+      for (let i = 0; i < interactables.length; i++) {
+        const it = interactables[i];
+        if (it.type === 'door' && it.pivot) {
+          it.pivot.rotation.y += (it.targetAngle - it.pivot.rotation.y) * Math.min(1, dt * 8);
+        }
+      }
+
+      // 心霊現象タイマー（SITE-09内は高頻度）
+      paranormalTimer -= dt * (state.isUnderground ? 2.4 : 1.0);
+      if (paranormalTimer <= 0) {
+        paranormalTimer = state.isUnderground ? (5.5 + Math.random() * 5.0) : (12.0 + Math.random() * 10.0);
+        triggerParanormalEvent();
+      }
+
+      updateEnvironment(dt);
+      updateBuggy(dt);
+      updatePlayer(dt);
+
+      renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    window.onload = function () {
+      requestAnimationFrame(animate);
+    };
+  </script>
+</body>
+</html>
